@@ -1,6 +1,8 @@
 name: RADAR H2D - verificacion de cambios BCP
 
 on:
+  push:
+    branches: [feat/bcp-config-staging-20261204]
   pull_request:
     branches: [main]
     paths:
@@ -47,3 +49,66 @@ jobs:
       - run: npm ci
       - run: npm run lint:check
       - run: npm run build
+
+  staging-sql:
+    name: Instalación limpia y permisos PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar PostgreSQL aislado
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16-cron
+          sudo systemctl start postgresql
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_cron'"
+          sudo pg_ctlcluster 16 main restart
+      - name: Aplicar esquema base, migraciones y seed
+        working-directory: radar-backend
+        run: |
+          sql() { sudo -u postgres psql -X -v ON_ERROR_STOP=1 "$@"; }
+          # Fixture de Auth para pruebas SQL. Los inicios de sesión se prueban con Auth real en staging.
+          sql <<'SQL'
+          CREATE ROLE anon;
+          CREATE ROLE authenticated;
+          CREATE SCHEMA auth;
+          CREATE TABLE auth.users (id uuid PRIMARY KEY, email text UNIQUE, email_confirmed_at timestamptz);
+          SQL
+          sql -f staging/esquema_base.sql
+          export LC_ALL=C
+          for file in migrations/*.sql; do sql -f "$file"; done
+          sql -f staging/seed_bcp_ficticio.sql
+          sql <<'SQL'
+          INSERT INTO auth.users VALUES
+            ('00000000-0000-4000-8000-000000000001', 'admin-staging@radar.example', now()),
+            ('00000000-0000-4000-8000-000000000002', 'cobrador-staging@radar.example', now()),
+            ('00000000-0000-4000-8000-000000000003', 'lector-staging@radar.example', now());
+          SQL
+          sql -f staging/asignar_roles_staging.sql
+          for file in verificar_bcp test_bcp_roles_staging test_bcp_config_staging; do
+            sql -f "verificaciones/$file.sql"
+          done
+          password=$(openssl rand -hex 32)
+          printf "ALTER ROLE radar_app PASSWORD '%s';\n" "$password" | sql
+          PGPASSWORD="$password" psql -h 127.0.0.1 -U radar_app -d postgres -X -v ON_ERROR_STOP=1 \
+            -v admin_id=00000000-0000-4000-8000-000000000001 \
+            -v cobrador_id=00000000-0000-4000-8000-000000000002 \
+            -v lector_id=00000000-0000-4000-8000-000000000003 \
+            -f verificaciones/test_bcp_rls_radar_app.sql
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Probar la API HTTP con PostgreSQL
+        working-directory: radar-backend
+        run: |
+          password=$(openssl rand -hex 32)
+          printf "ALTER ROLE radar_app PASSWORD '%s';\n" "$password" | sudo -u postgres psql -X -v ON_ERROR_STOP=1
+          npm ci
+          DATABASE_URL="postgresql://radar_app:$password@127.0.0.1:5432/postgres" \
+          RUN_DB_TESTS=1 \
+          DB_TEST_USER_ID=00000000-0000-4000-8000-000000000001 \
+          DB_TEST_USER_EMAIL=admin-staging@radar.example \
+          DB_TEST_COBRADOR_ID=00000000-0000-4000-8000-000000000002 \
+          DB_TEST_COBRADOR_EMAIL=cobrador-staging@radar.example \
+          npm test

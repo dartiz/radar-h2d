@@ -9,7 +9,7 @@ El repositorio versiona las migraciones 000 a 009 (orden: 000, 001,
 002, 002b, 003, 004, 005, 006, 007, 008, 009). El esquema original de
 registros_gps, importaciones y organizaciones es anterior a estas
 migraciones: para una instalación nueva se necesita el esquema base
-SIN datos, o una rama Supabase que copie el esquema actual. No intentar
+SIN datos. En una instancia Supabase local vacía, cargar primero `esquema_base.sql` con el propietario SQL. Verificar que existe `auth.users` y que `pg_cron` está disponible. Aplicar cada archivo de `migrations/` en el orden indicado, con `psql -X -v ON_ERROR_STOP=1 -f <archivo>` sobre la misma base local. Luego ejecutar el seed y asignar los roles como se indica abajo. No intentar
 aplicar 001 sobre una base vacía sin registros_gps.
 
 Una rama/proyecto Supabase puede tener coste. Se requiere autorización
@@ -98,6 +98,8 @@ La prueba de integración de renovación usa RUN_DB_TESTS=1, DB_TEST_USER_ID y D
 En el ARCHIVO .env DEL BACKEND únicamente, mantener:
 
     BCP_BORRADORES_HABILITADOS=false
+
+El propietario de la instalación define la organización, el límite y los períodos en SQL. Los Bs 100.000 y 2026/2027 son valores iniciales de 008. Antes de habilitar borradores por API, el operador del backend debe fijar BCP_CONFIGURACION_CONFIRMADA con el formato organización:monto:años, por ejemplo 30:5000:2026,2027 para el seed. Usar el monto sin separadores de miles ni ceros decimales finales. Si cambian los valores en SQL, la API vuelve a bloquear los borradores hasta revisar y actualizar esa confirmación.
 
 Con false, la API rechaza POST /api/pagos/borradores sin consultar
 la base. Con true, solo después de pasar todas las pruebas y SOLO en

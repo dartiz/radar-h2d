@@ -25,15 +25,21 @@ async function leerConfiguracion(req) {
   return rows[0] || null
 }
 
+function configuracionConfirmada(cfg) {
+  if (cfg?.organizacion_id == null || !cfg.periodos_habilitados?.length) return false
+  const valores = [cfg.organizacion_id, Number(cfg.monto_maximo_bs), [...cfg.periodos_habilitados].sort().join(',')]
+  return process.env.BCP_CONFIGURACION_CONFIRMADA === valores.join(':')
+}
+
 router.get('/estado', async (req, res) => {
   try {
     const cfg = await leerConfiguracion(req)
     return res.json({
       modo: 'PRUEBAS',
       escritura_habilitada: process.env.BCP_BORRADORES_HABILITADOS === 'true'
-        && cfg?.organizacion_id != null,
+        && configuracionConfirmada(cfg),
       pagos_reales_habilitados: false,
-      configuracion_pendiente: cfg?.organizacion_id == null,
+      configuracion_pendiente: !configuracionConfirmada(cfg),
       periodos_habilitados: cfg?.periodos_habilitados || [],
       monto_maximo_bs: cfg?.monto_maximo_bs ?? null,
     })
@@ -95,7 +101,7 @@ router.post('/borradores', async (req, res) => {
     // Bloqueo adicional en backend si no se ha aplicado 008 o falta configurar
     // organización/periodos; SQL también valida estos datos dentro del RPC.
     const cfg = await leerConfiguracion(req)
-    if (!cfg || cfg.organizacion_id == null || !cfg.periodos_habilitados?.includes(periodo)) {
+    if (!configuracionConfirmada(cfg) || !cfg.periodos_habilitados.includes(periodo)) {
       return res.status(403).json({ error: 'Configuración BCP incompleta o período no habilitado.' })
     }
     const { rows: candidatos } = await req.db.query('SELECT registro_id FROM radar.v_bcp_candidatos_anuales WHERE registro_id=$1::bigint AND periodo=$2::smallint', [registroId, periodo])
